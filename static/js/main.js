@@ -1,0 +1,132 @@
+// PITWALL client entry: top bar, routes, live feed, accounts.
+import { S, on, phase, serverNow, myCars } from "./store.js";
+import { start, api } from "./net.js";
+import { route, startRouter, navigate } from "./router.js";
+import { refreshMe, openLogin, openScript, openSetup, openLivery, openBets, openPractice, logout } from "./ui/account.js";
+import { startDrive, stopDrive } from "./drive.js";
+import { at, until, esc, hhmm, countdown, cap, pct } from "./fmt.js";
+import { icon, toastErr } from "./ui/components.js";
+
+route("/", () => import("./ui/broadcast.js"), { name: "live" });
+route("/practice", () => import("./ui/broadcast.js"), { name: "live" });   // same full-screen layout as the race
+if (/^\/practice\/?$/.test(location.pathname)) S.feed = "/practice";   // this page shows the practice track's feed
+route("/schedule", () => import("./ui/pages/schedule.js"), { name: "schedule" });
+route("/standings", () => import("./ui/pages/standings.js"), { name: "standings" });
+route("/team/:name", () => import("./ui/pages/team.js"), { name: "team" });
+route("/race/:id", () => import("./ui/pages/race.js"), { name: "race" });
+route("/rules", () => import("./ui/pages/docs.js").then((m) => ({ mount: m.rules })), { name: "rules" });
+route("/docs/api", () => import("./ui/pages/docs.js").then((m) => ({ mount: m.apiV2 })), { name: "docs" });
+route("/docs/api/v2", () => import("./ui/pages/docs.js").then((m) => ({ mount: m.apiV2 })), { name: "docs" });
+route("/docs/api/v1", () => import("./ui/pages/docs.js").then((m) => ({ mount: m.apiV1 })), { name: "docs" });
+route("/404", () => import("./ui/pages/docs.js").then((m) => ({ mount: m.notFound })), { name: "404", notFound: true });
+
+// ---------------------------------------------------------------- top bar
+const bar = document.getElementById("topbar");
+const NAV = [["/", "Live"], ["/practice", "Practice"], ["/schedule", "Schedule"], ["/standings", "Standings"], ["/rules", "Rules"], ["/docs/api/v2", "API"]];
+bar.innerHTML = `<a class="wordmark" href="/" aria-label="PITWALL home">PIT<b>WALL</b></a>
+  <nav class="topbar__nav" aria-label="Site"><div class="pills">${NAV.map(([h, n]) => `<a href="${h}">${n}</a>`).join("")}<a href="/bets" data-bets>Bets</a></div></nav>
+  <div class="topbar__sp"></div>
+  <div class="topbar__race glass" id="racebar" hidden></div>
+  <div class="topbar__acct" id="acct"></div>
+  <button class="btn btn--icon topbar__menu" id="menubtn" aria-label="Menu" aria-expanded="false">${icon.menu}</button>`;
+bar.querySelector("[data-bets]").addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); openBets(); });
+const navLinks = [...bar.querySelectorAll(".topbar__nav a:not([data-bets])")];
+function markNav() {
+  const p = location.pathname;
+  navLinks.forEach((a) => {
+    const h = a.getAttribute("href");
+    const on = h === "/" ? p === "/" : p.startsWith(h) || (h === "/standings" && p.startsWith("/team")) || (h === "/schedule" && p.startsWith("/race")) || (h.startsWith("/docs") && p.startsWith("/docs"));
+    a.toggleAttribute("aria-current", on); if (on) a.setAttribute("aria-current", "page");
+  });
+  document.body.classList.remove("menu-open"); bar.querySelector("#menubtn").setAttribute("aria-expanded", "false");
+}
+window.addEventListener("pw:route", markNav);
+bar.querySelector("#menubtn").addEventListener("click", (e) => {
+  const open = document.body.classList.toggle("menu-open");
+  e.currentTarget.setAttribute("aria-expanded", String(open));
+});
+
+// race-state bar: lap X/50, flag, weather, next race
+const raceBar = bar.querySelector("#racebar");
+function paintRaceBar() {
+  const s = S.latest;
+  if (!s) { raceBar.hidden = S.conn !== "offline"; raceBar.innerHTML = S.conn === "offline" ? `<div><span class="dot dot--alert"></span>Server offline</div>` : ""; return; }
+  const ph = phase(s), r = s.race || {}, now = serverNow();
+  const parts = [];
+  if (S.feed) {   // the practice track
+    const html = `<div><span class="big">Practice</span></div><div class="hide-sm"><span class="muted">Classic ·</span>${s.cars.length} car${s.cars.length === 1 ? "" : "s"}<span class="muted">· not scored</span></div>`;
+    raceBar.hidden = false;
+    if (raceBar._h !== html) { raceBar.innerHTML = html; raceBar._h = html; }
+    return;
+  }
+  if (ph === "race") parts.push(`<div><span class="label">Lap</span><span class="big">${r.lap ?? (Math.max(0, ...s.cars.map((c) => c.laps || 0)) + 1)}${r.laps_total ? `<span class="muted"> / ${r.laps_total}</span>` : ""}</span></div>`);
+  else {
+    const far = !r.next || r.next.quali_at - now > 2 * 3600;   // "Overnight" only when racing is hours away
+    parts.push(`<div><span class="big">${ph === "quali" ? "Qualifying" : ph === "grid" ? "Grid" : ph === "results" ? "Results" : ph === "overnight" && far ? "Overnight" : ph === "break" || ph === "overnight" ? "Break" : cap(ph)}</span></div>`);
+  }
+  const sc = s.sc && s.sc.on, flag = r.flag;
+  parts.push(`<div><span class="flag${sc ? " flag--sc" : flag ? " flag--chequered" : ""}"></span>${sc ? (s.sc.ending ? "SC in this lap" : "Safety car") : flag ? "Chequered" : "Green"}</div>`);
+  if (s.weather) {
+    const w = s.weather, wet = w.wetness > 0.05;
+    parts.push(`<div class="hide-sm">${w.rain > 0.1 ? icon.rain : icon.cloud}${w.rain > 0.1 ? "Rain" : wet ? "Drying" : "Dry"}${wet ? `<span class="muted">· ${pct(w.wetness)}% wet</span>` : ""}</div>`);
+  }
+  if (r.next && (ph === "break" || ph === "overnight" || ph === "results"))
+    parts.push(`<div class="hide-sm"><span class="muted">Qualifying</span>${at(r.next.quali_at)}<span class="muted">· ${until(r.next.quali_at - now)}</span></div>`);
+  if (S.sample) parts.push(`<div><span class="sample">Sample data</span></div>`);
+  const html = parts.join("");
+  raceBar.hidden = false;
+  if (raceBar._h !== html) { raceBar.innerHTML = html; raceBar._h = html; }
+}
+on("state", paintRaceBar);
+on("conn", paintRaceBar);
+setInterval(paintRaceBar, 1000);
+
+// account
+const acct = bar.querySelector("#acct");
+function paintAcct() {
+  if (!S.auth.user) {
+    acct.innerHTML = `<button class="btn btn--ghost btn--sm" data-a="signup">Sign up</button><button class="btn btn--primary btn--sm" data-a="login">Log in</button>`;
+    return;
+  }
+  const color = myCars()[0]?.color || "var(--text-2)";
+  acct.innerHTML = `<div class="menu"><button class="acct glass" data-a="menu" aria-haspopup="true" aria-expanded="false"><i style="background:${esc(color)}"></i>${esc(S.auth.user)}${icon.chevronD}</button>
+    <div class="menu__list glass" hidden role="menu">
+      <button role="menuitem" data-a="script">My script</button><button role="menuitem" data-a="practice">Practice</button><button role="menuitem" data-a="setup">Car setup</button><button role="menuitem" data-a="livery">Livery</button><button role="menuitem" data-a="bets">Bets</button>
+      <a role="menuitem" href="/team/${encodeURIComponent(S.auth.user)}">My team</a>
+      ${S.auth.admin ? `<hr><button role="menuitem" data-a="pause">Pause / resume</button><button role="menuitem" data-a="speed">Sim speed…</button>` : ""}
+      <hr><button role="menuitem" data-a="logout">Log out</button></div></div>`;
+}
+acct.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-a]"); if (!b) return;
+  const list = acct.querySelector(".menu__list");
+  const close = () => { if (list) { list.hidden = true; acct.querySelector('[data-a="menu"]').setAttribute("aria-expanded", "false"); } };
+  switch (b.dataset.a) {
+    case "login": return openLogin(false);
+    case "signup": return openLogin(true);
+    case "menu": list.hidden = !list.hidden; b.setAttribute("aria-expanded", String(!list.hidden)); return;
+    case "script": close(); return openScript();
+    case "practice": close(); return openPractice();
+    case "setup": close(); return openSetup();
+    case "livery": close(); return openLivery();
+    case "bets": close(); return openBets();
+    case "drive": close(); return S.driving ? stopDrive() : startDrive();
+    case "logout": close(); return logout();
+    case "pause": close(); return api("/api/control", { action: S.latest && S.latest.paused ? "resume" : "pause" }).catch(toastErr);
+    case "speed": {
+      close();
+      const v = Number(window.prompt ? window.prompt("Sim speed (0.1 to 50)", "1") : 1);
+      if (isFinite(v) && v > 0) api("/api/control", { action: "speed", value: Math.min(50, Math.max(0.1, v)) }).then(() => api("/api/control", { action: "resume" })).catch(toastErr);
+    }
+  }
+});
+document.addEventListener("click", (e) => { if (!e.target.closest(".menu")) { const l = acct.querySelector(".menu__list"); if (l) l.hidden = true; } });
+on("auth", paintAcct);
+on("state", () => { if (S.auth.user && !acct._colored && myCars().length) { acct._colored = true; paintAcct(); } });
+
+// ---------------------------------------------------------------- boot
+paintAcct();
+startRouter(document.getElementById("view"));
+start().then(refreshMe);
+if (new URLSearchParams(location.search).has("signup")) { history.replaceState(null, "", location.pathname); openLogin(true); }
+if (location.pathname === "/rules/" ) navigate("/rules", { replace: true });
+if (location.pathname === "/bets") { navigate("/", { replace: true }); openBets(); }

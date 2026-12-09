@@ -1,0 +1,19 @@
+data/
+static/config.js
+.vercel/
+static/.vercel/
+__pycache__/
+*.pyc
+.claude/
+.DS_Store
+
+# private: racing bots, bot tooling, tuned lines (never public)
+fast_bots/
+tools/
+tests/.data/
+
+# generated runtime logs/state, not source
+market_bot/activity.log
+market_bot/run.out
+market_bot/ledger.json
+market_bot/ledger_pre_fix_backup.json
