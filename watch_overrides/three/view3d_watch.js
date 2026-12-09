@@ -40,6 +40,19 @@ const MINLIGHT = !!window.PITWALL_MINLIGHT;
 // capped down), a touch more exposure, and a soft rim light - short of fancylight's 8K shadows and
 // hotter bloom, which are really only worth the cost for a single hero frame.
 const MEDLIGHT = !!window.PITWALL_MEDLIGHT;
+// cheaper than lowfx: renders internally below native resolution (pixel ratio < 1, upscaled by the
+// browser) on top of lowfx's AO/DoF/SMAA cut - for bandwidth-constrained or many-at-once streaming,
+// not anything meant to look good up close.
+const POTATO = !!window.PITWALL_POTATO;
+// beyond fancylight: higher pixel ratio, bigger shadow map, hotter sun/bloom - only worth it for a
+// single still frame with time to spare, and the shadow map size is large enough that it may not
+// render on every GPU.
+const ULTRA = !!window.PITWALL_ULTRA;
+// custom rendering amounts: fine-tune, or fully override, any single dial a tier above would
+// otherwise set - {px, shadow, exposure, sun, hemi, rim, bloom, envmap, ao, dof, smaa}, from
+// ?px=1.75&shadow=6144&ao=0 etc. Anything not given here falls back to whichever tier is active.
+const FX = window.PITWALL_FX || {};
+const ov = (k, fallback) => (FX[k] !== undefined ? FX[k] : fallback);
 const v3 = { on: false, cam: "auto", shot: "tv", built: false, cars: new Map(), orbit: { yaw: 0.8, pitch: 0.55, dist: 40 }, locked: false };
 window.v3 = v3;
 v3.setCam = (k) => setCam(k); v3.set3d = (on) => set3d(on);
@@ -248,11 +261,14 @@ const layer = (m, k) => Object.assign(m, { polygonOffset: true, polygonOffsetFac
 function build() {
   v3.built = true;
   renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: "high-performance" });
-  renderer.setPixelRatio(MEDLIGHT || FANCYLIGHT ? Math.min(2, window.devicePixelRatio || 1) : MINLIGHT ? Math.min(1.5, window.devicePixelRatio || 1) : LOWFX ? 1 : MOBILE ? Math.min(1.25, window.devicePixelRatio || 1) : Math.min(2, Math.max(1, window.devicePixelRatio || 1)));
+  const pxCap = ULTRA ? 3 : (MEDLIGHT || FANCYLIGHT) ? 2 : MINLIGHT ? 1.5 : POTATO ? 0.75 : LOWFX ? 1 : MOBILE ? 1.25 : 2;
+  // an explicit ?px= is taken as-is (e.g. supersampling above the device's own pixel ratio for a
+  // hero shot); a tier's cap is still clamped to the device's actual ratio, same as before.
+  renderer.setPixelRatio(FX.px !== undefined ? FX.px : Math.min(pxCap, window.devicePixelRatio || 1));
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = FANCYLIGHT ? 0.82 : MEDLIGHT ? 0.78 : MINLIGHT ? 0.74 : 0.66;
+  renderer.toneMappingExposure = ov("exposure", ULTRA ? 0.86 : FANCYLIGHT ? 0.82 : MEDLIGHT ? 0.78 : MINLIGHT ? 0.74 : POTATO ? 0.58 : 0.66);
   scene = new THREE.Scene();
   camera = new THREE.PerspectiveCamera(60, 1, 0.1, 9000);
 
@@ -294,19 +310,22 @@ function build() {
   for (const k of ["turbidity", "rayleigh", "mieCoefficient", "mieDirectionalG"]) sky2.material.uniforms[k].value = sky.material.uniforms[k].value;
   envScene.add(sky2);
   scene.environment = pmrem.fromScene(envScene, 0, 0.1, 1000).texture;
-  const hemi = new THREE.HemisphereLight(0xa9c6ff, 0x3a4628, FANCYLIGHT ? 0.8 : MEDLIGHT ? 0.75 : MINLIGHT ? 0.7 : 0.6);
+  const hemi = new THREE.HemisphereLight(0xa9c6ff, 0x3a4628, ov("hemi", ULTRA ? 0.85 : FANCYLIGHT ? 0.8 : MEDLIGHT ? 0.75 : MINLIGHT ? 0.7 : POTATO ? 0.5 : 0.6));
   scene.add(hemi);
   WX.hemi = hemi;
-  sunLight = new THREE.DirectionalLight(0xffcf9a, FANCYLIGHT ? 9.2 : 6.4);
+  sunLight = new THREE.DirectionalLight(0xffcf9a, ov("sun", ULTRA ? 11 : FANCYLIGHT ? 9.2 : 6.4));
   sunLight.castShadow = true;
-  const shadowRes = FANCYLIGHT ? 8192 : MEDLIGHT ? 4096 : MINLIGHT ? 2048 : LOWFX ? 1024 : MOBILE ? 1024 : 4096;   // community viewer: sharper shadows than the real site (unless streaming)
+  const shadowRes = ov("shadow", ULTRA ? 12288 : FANCYLIGHT ? 8192 : MEDLIGHT ? 4096 : MINLIGHT ? 2048 : LOWFX ? 1024 : POTATO ? 512 : MOBILE ? 1024 : 4096);   // community viewer: sharper shadows than the real site (unless streaming)
   sunLight.shadow.mapSize.set(shadowRes, shadowRes);
   Object.assign(sunLight.shadow.camera, { left: -45, right: 45, top: 45, bottom: -45, near: 1, far: 900 });
   sunLight.shadow.bias = -0.0004; sunLight.shadow.normalBias = 0.03;
   sunLight.userData.dir = sun.clone();
   scene.add(sunLight, sunLight.target);
-  if (FANCYLIGHT || MEDLIGHT) {   // a cool rim light from the opposite side of the sun, for a hero-shot edge highlight - follows the focused car same as sunLight (see place())
-    v3.rimLight = new THREE.DirectionalLight(0x8fb8ff, FANCYLIGHT ? 3.2 : 1.8);
+  // a cool rim light from the opposite side of the sun, for a hero-shot edge highlight - follows
+  // the focused car same as sunLight (see place()). Only on past medlight, unless ?rim= asks for one.
+  const rimIntensity = ov("rim", ULTRA ? 4.2 : FANCYLIGHT ? 3.2 : MEDLIGHT ? 1.8 : 0);
+  if (rimIntensity > 0) {
+    v3.rimLight = new THREE.DirectionalLight(0x8fb8ff, rimIntensity);
     scene.add(v3.rimLight, v3.rimLight.target);
   }
 
@@ -750,7 +769,7 @@ function build() {
   const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: Math.min(4, renderer.capabilities.maxSamples || 4) });
   composer = new EffectComposer(renderer, rt);
   composer.addPass(new RenderPass(scene, camera));
-  if (!MOBILE && !LOWFX) {   // ambient occlusion: soft contact darkening where things meet (cars on track, trees, garages)
+  if (ov("ao", !MOBILE && !LOWFX && !POTATO)) {   // ambient occlusion: soft contact darkening where things meet (cars on track, trees, garages)
     const ao = new GTAOPass(scene, camera, 1, 1);
     ao.updateGtaoMaterial({ radius: 1.4, distanceExponent: 1.5, thickness: 2, distanceFallOff: 0.8, scale: 1.0, samples: 24 });
     ao.updatePdMaterial({ lumaPhi: 8, depthPhi: 2.5, normalPhi: 4, radius: 9, rings: 4, samples: 28 });
@@ -759,7 +778,7 @@ function build() {
     ao.overrideVisibility = () => { ov(); scene.traverse((o) => { if (o.isSprite || o.isPoints || o.userData.noAO) o.visible = false; }); };
     composer.addPass(ao); v3.ao = ao;
   }
-  v3.bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), FANCYLIGHT ? 0.55 : 0.35, 0.4, FANCYLIGHT ? 2.2 : 2.6); composer.addPass(v3.bloom);
+  v3.bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), ov("bloom", ULTRA ? 0.65 : FANCYLIGHT ? 0.55 : 0.35), 0.4, FANCYLIGHT || ULTRA ? 2.2 : 2.6); composer.addPass(v3.bloom);
   composer.addPass(new OutputPass());
   composer.addPass(v3.grade = new ShaderPass({   // speed blur + sun glare + grade + vignette, broadcast look
     uniforms: { tDiffuse: { value: null }, blur: { value: 0 }, sunUv: { value: new THREE.Vector2(-9, -9) }, sunVis: { value: 0 }, aspect: { value: 1.6 } },
@@ -783,8 +802,8 @@ function build() {
         vec2 d = vUv - 0.5; c.rgb *= mix(0.8, 1.0, smoothstep(0.85, 0.3, length(d * vec2(1.0, 0.8))));
         gl_FragColor = vec4(c.rgb, 1.0); }`,
   }));
-  if (!LOWFX) buildDof();
-  if (!LOWFX) composer.addPass(new SMAAPass(1, 1));   // antialiasing is wasted detail once this gets re-encoded to h264 anyway
+  if (ov("dof", !LOWFX && !POTATO)) buildDof();
+  if (ov("smaa", !LOWFX && !POTATO)) composer.addPass(new SMAAPass(1, 1));   // antialiasing is wasted detail once this gets re-encoded to h264 anyway
   v3.gfx = { renderer, scene, camera, composer };   // for debugging from the console
   onResize();
   loadCar();
@@ -1088,7 +1107,7 @@ const matCache = new Map();
 function partMat(mat, color, liv) {
   const name = (mat.name || "").toUpperCase();
   if (name.includes("CARROSSERIE")) {
-    const p = { color: new THREE.Color(color), metalness: 0.08, roughness: 0.42, clearcoat: 1, clearcoatRoughness: 0.06, envMapIntensity: (FANCYLIGHT || MEDLIGHT || MINLIGHT) ? 1.3 : 0.8 };
+    const p = { color: new THREE.Color(color), metalness: 0.08, roughness: 0.42, clearcoat: 1, clearcoatRoughness: 0.06, envMapIntensity: ov("envmap", (ULTRA || FANCYLIGHT || MEDLIGHT || MINLIGHT) ? 1.3 : 0.8) };
     return liv ? liveryMaterial(p, liv) : new THREE.MeshPhysicalMaterial(p);
   }
   if (!matCache.has(mat.uuid)) {
@@ -1807,8 +1826,13 @@ function onResize() {
 }
 window.addEventListener("resize", onResize);
 
-// quality governor: scale render resolution with measured frame time (ignores throttled/background frames)
-const gov = { ema: 16, at: 0, max: MOBILE ? 1.5 : Math.min(2, window.devicePixelRatio || 1), min: MOBILE ? 0.75 : 1 };
+// quality governor: scale render resolution with measured frame time (ignores throttled/background
+// frames) - for the live interactive viewer, so it stays smooth regardless of the viewer's device.
+// An explicit ?px= means a deterministic one-shot capture cares about, so pin it in place instead
+// of letting the governor silently drift it away over a multi-second capture/render wait.
+const gov = { ema: 16, at: 0,
+  max: FX.px !== undefined ? FX.px : MOBILE ? 1.5 : Math.min(2, window.devicePixelRatio || 1),
+  min: FX.px !== undefined ? FX.px : MOBILE ? 0.75 : 1 };
 function govern(dt, now) {
   if (dt <= 0 || dt > 0.1 || document.hidden) return;
   gov.ema += (dt * 1000 - gov.ema) * 0.05;
@@ -1817,7 +1841,7 @@ function govern(dt, now) {
   let next = pr;
   if (gov.ema > 21 && pr > gov.min) next = Math.max(gov.min, pr - 0.25);
   else if (gov.ema < 13 && pr < gov.max) next = Math.min(gov.max, pr + 0.25);
-  if (gov.ema > 19 && v3.ao && v3.ao.enabled) { v3.ao.enabled = false; gov.at = now; return; }   // AO goes before resolution does
+  if (gov.ema > 19 && v3.ao && v3.ao.enabled && FX.ao === undefined) { v3.ao.enabled = false; gov.at = now; return; }   // AO goes before resolution does, unless ?ao= pinned it
   if (next !== pr) { gov.at = now; renderer.setPixelRatio(next); onResize(); v3.bloom && (v3.bloom.enabled = next >= 1); }
   else if (now - gov.at > 1500) gov.at = now - 1000;
 }

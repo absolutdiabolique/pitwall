@@ -122,7 +122,7 @@ PAGE = """<!doctype html>
   <div class="topbar__sp"></div>
 </header>
 <div id="view"></div>
-<script>window.PITWALL_API = %API_JS%; window.PITWALL_STREAM = %STREAM_JS%; window.PITWALL_LOWFX = %LOWFX_JS%; window.PITWALL_FANCYLIGHT = %FANCYLIGHT_JS%; window.PITWALL_NOOVERLAY = %NOOVERLAY_JS%; window.PITWALL_MINLIGHT = %MINLIGHT_JS%; window.PITWALL_MEDLIGHT = %MEDLIGHT_JS%;</script>
+<script>window.PITWALL_API = %API_JS%; window.PITWALL_STREAM = %STREAM_JS%; window.PITWALL_LOWFX = %LOWFX_JS%; window.PITWALL_FANCYLIGHT = %FANCYLIGHT_JS%; window.PITWALL_NOOVERLAY = %NOOVERLAY_JS%; window.PITWALL_MINLIGHT = %MINLIGHT_JS%; window.PITWALL_MEDLIGHT = %MEDLIGHT_JS%; window.PITWALL_POTATO = %POTATO_JS%; window.PITWALL_ULTRA = %ULTRA_JS%; window.PITWALL_FX = %FX_JS%;</script>
 <script type="module" src="/watch.js"></script>
 </body>
 </html>"""
@@ -215,6 +215,23 @@ class Handler(BaseHTTPRequestHandler):
             nooverlay = q.get("nooverlay", [""])[0] == "1"
             minlight = q.get("minlight", [""])[0] == "1"
             medlight = q.get("medlight", [""])[0] == "1"
+            potato = q.get("potato", [""])[0] == "1"
+            ultra = q.get("ultra", [""])[0] == "1"
+            # custom rendering amounts: fine-tune (or override entirely, with no tier at all) any
+            # single dial a tier would otherwise set - ?px=1.75&shadow=6144&ao=0, etc. Anything not
+            # given here falls back to whichever named tier (if any) is active.
+            fx = {}
+            for key in ("px", "shadow", "exposure", "sun", "hemi", "rim", "bloom", "envmap"):
+                raw = q.get(key, [""])[0]
+                if raw != "":
+                    try:
+                        fx[key] = float(raw)
+                    except ValueError:
+                        pass
+            for key in ("ao", "dof", "smaa"):
+                raw = q.get(key, [""])[0]
+                if raw != "":
+                    fx[key] = raw == "1"
             body = (PAGE
                     .replace("%API_JS%", "''" if local else json.dumps(LIVE_API))
                     .replace("%STREAM_JS%", "true" if stream else "false")
@@ -223,6 +240,9 @@ class Handler(BaseHTTPRequestHandler):
                     .replace("%NOOVERLAY_JS%", "true" if nooverlay else "false")
                     .replace("%MINLIGHT_JS%", "true" if minlight else "false")
                     .replace("%MEDLIGHT_JS%", "true" if medlight else "false")
+                    .replace("%POTATO_JS%", "true" if potato else "false")
+                    .replace("%ULTRA_JS%", "true" if ultra else "false")
+                    .replace("%FX_JS%", json.dumps(fx))
                     .replace("%LIVE_CUR%", "" if local else ' aria-current="page"')
                     .replace("%LOCAL_CUR%", ' aria-current="page"' if local else "")
                     ).encode()
