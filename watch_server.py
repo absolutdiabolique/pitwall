@@ -39,6 +39,12 @@ TRACK_TYPE = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] != "classic" else 
 BOT_A = sys.argv[2] if len(sys.argv) > 2 else "examples/ronchen.py"
 BOT_B = sys.argv[3] if len(sys.argv) > 3 else "examples/v2_template.py"
 TRACK_SEED = 42
+# local mode has no WebSocket, so the page falls back to polling /api/snapshot; the real site's own
+# 300ms interval is tuned for that live WebSocket case, not for polling. The viewer draws cars
+# NET_DELAY (200ms) behind the newest snapshot, which is less than 300ms, so for a chunk of every
+# cycle there's nothing newer to draw - cars freeze, then leap forward, and the camera lurches after
+# them. See the /js/net.js case in do_GET for where this is actually applied (local mode only).
+WATCH_POLL_MS = os.environ.get("WATCH_POLL_MS", "50")
 
 MIME_OVERRIDES = {".glb": "model/gltf-binary", ".js": "application/javascript", ".mjs": "application/javascript", ".wasm": "application/wasm"}
 
@@ -249,6 +255,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.send_header("Content-Length", str(len(body)))
+            # net.js is fetched later as a module import, where Referer is the importing script's
+            # URL (watch.js), not this page's - a cookie is what actually survives to that request.
+            self.send_header("Set-Cookie", f"pitwall_mode={'local' if local else 'live'}; Path=/")
             self.end_headers()
             self.wfile.write(body)
         elif path == "/watch.js":
@@ -262,6 +271,24 @@ class Handler(BaseHTTPRequestHandler):
             # community-viewer-only overrides (depth-of-field etc.) - never touches static/, so the
             # real site's own three/boot.js and three/view3d.js are untouched and still get served as-is.
             _serve_from(self, OVERRIDE_DIR, path[len("/js/"):])
+        elif path == "/js/net.js":
+            # net.js is fetched as a module import (by store.js), not from the page's own URL, so
+            # it carries no query string of its own, and its Referer is the importing script's URL
+            # (watch.js) rather than the page's - the "/" handler above sets a cookie instead, which
+            # does survive to this request.
+            is_local = "pitwall_mode=local" in self.headers.get("Cookie", "")
+            with open(os.path.join(STATIC_DIR, "js", "net.js"), "rb") as f:
+                body = f.read()
+            if is_local:
+                body = body.replace(
+                    b"document.hidden || closedForIdle ? 5000 : 300",
+                    f"document.hidden || closedForIdle ? 5000 : {WATCH_POLL_MS}".encode(),
+                )
+            self.send_response(200)
+            self.send_header("Content-Type", "application/javascript")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         elif path.startswith("/vendor/"):
             # the car model needs Draco decompression; vendored locally so it never depends on a CDN
             # being reachable (that's what made the car model intermittently fail to load).
