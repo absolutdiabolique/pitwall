@@ -128,7 +128,7 @@ PAGE = """<!doctype html>
   <div class="topbar__sp"></div>
 </header>
 <div id="view"></div>
-<script>window.PITWALL_API = %API_JS%; window.PITWALL_STREAM = %STREAM_JS%; window.PITWALL_LOWFX = %LOWFX_JS%; window.PITWALL_FANCYLIGHT = %FANCYLIGHT_JS%; window.PITWALL_NOOVERLAY = %NOOVERLAY_JS%; window.PITWALL_MINLIGHT = %MINLIGHT_JS%; window.PITWALL_MEDLIGHT = %MEDLIGHT_JS%; window.PITWALL_POTATO = %POTATO_JS%; window.PITWALL_ULTRA = %ULTRA_JS%; window.PITWALL_FX = %FX_JS%;</script>
+<script>window.PITWALL_API = %API_JS%; window.PITWALL_STREAM = %STREAM_JS%; window.PITWALL_LOWFX = %LOWFX_JS%; window.PITWALL_FANCYLIGHT = %FANCYLIGHT_JS%; window.PITWALL_NOOVERLAY = %NOOVERLAY_JS%; window.PITWALL_MINLIGHT = %MINLIGHT_JS%; window.PITWALL_MEDLIGHT = %MEDLIGHT_JS%; window.PITWALL_POTATO = %POTATO_JS%; window.PITWALL_ULTRA = %ULTRA_JS%; window.PITWALL_PHOTO = %PHOTO_JS%; window.PITWALL_FX = %FX_JS%;</script>
 <script type="module" src="/watch.js"></script>
 </body>
 </html>"""
@@ -223,18 +223,19 @@ class Handler(BaseHTTPRequestHandler):
             medlight = q.get("medlight", [""])[0] == "1"
             potato = q.get("potato", [""])[0] == "1"
             ultra = q.get("ultra", [""])[0] == "1"
+            photo = q.get("photo", [""])[0] == "1"
             # custom rendering amounts: fine-tune (or override entirely, with no tier at all) any
             # single dial a tier would otherwise set - ?px=1.75&shadow=6144&ao=0, etc. Anything not
             # given here falls back to whichever named tier (if any) is active.
             fx = {}
-            for key in ("px", "shadow", "exposure", "sun", "hemi", "rim", "bloom", "envmap"):
+            for key in ("px", "shadow", "exposure", "sun", "hemi", "rim", "bloom", "envmap", "mblur", "grain", "sat", "trees", "grassd"):
                 raw = q.get(key, [""])[0]
                 if raw != "":
                     try:
                         fx[key] = float(raw)
                     except ValueError:
                         pass
-            for key in ("ao", "dof", "smaa"):
+            for key in ("ao", "dof", "smaa", "mb", "grass"):
                 raw = q.get(key, [""])[0]
                 if raw != "":
                     fx[key] = raw == "1"
@@ -248,6 +249,7 @@ class Handler(BaseHTTPRequestHandler):
                     .replace("%MEDLIGHT_JS%", "true" if medlight else "false")
                     .replace("%POTATO_JS%", "true" if potato else "false")
                     .replace("%ULTRA_JS%", "true" if ultra else "false")
+                    .replace("%PHOTO_JS%", "true" if photo else "false")
                     .replace("%FX_JS%", json.dumps(fx))
                     .replace("%LIVE_CUR%", "" if local else ' aria-current="page"')
                     .replace("%LOCAL_CUR%", ' aria-current="page"' if local else "")
@@ -267,7 +269,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
-        elif path in ("/js/three/boot.js", "/js/three/view3d_watch.js", "/js/ui/broadcast_watch.js"):
+        elif path in ("/js/three/boot.js", "/js/three/view3d_watch.js", "/js/three/photoreal.js", "/js/ui/broadcast_watch.js"):
             # community-viewer-only overrides (depth-of-field etc.) - never touches static/, so the
             # real site's own three/boot.js and three/view3d.js are untouched and still get served as-is.
             _serve_from(self, OVERRIDE_DIR, path[len("/js/"):])

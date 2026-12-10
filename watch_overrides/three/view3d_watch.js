@@ -48,6 +48,11 @@ const POTATO = !!window.PITWALL_POTATO;
 // single still frame with time to spare, and the shadow map size is large enough that it may not
 // render on every GPU.
 const ULTRA = !!window.PITWALL_ULTRA;
+// photoreal: PBR ground (grass blades, asphalt aggregate, gravel), leaf-card trees with light transmission, a sky
+// environment with ground bounce, AgX tone mapping with a restrained grade, camera motion blur. Needs a real GPU and
+// is meant for stills and 30 fps streams; the module is only fetched when this flag is on (see photoreal.js).
+const PHOTO = !!window.PITWALL_PHOTO;
+const PH = PHOTO ? await import("./photoreal.js") : null;
 // custom rendering amounts: fine-tune, or fully override, any single dial a tier above would
 // otherwise set - {px, shadow, exposure, sun, hemi, rim, bloom, envmap, ao, dof, smaa}, from
 // ?px=1.75&shadow=6144&ao=0 etc. Anything not given here falls back to whichever tier is active.
@@ -67,6 +72,9 @@ v3.injectState = (state) => {
   camera.quaternion.set(state.cam.quat[0], state.cam.quat[1], state.cam.quat[2], state.cam.quat[3]);
   camera.fov = state.cam.fov;
   camera.updateProjectionMatrix();
+  if (v3.mb) v3.mb.enabled = false;   // a hero still has no previous frame to blur against
+  if (v3.trees) v3.trees.update(camera.position);
+  if (v3.grass) v3.grass.update(camera);
   const errors = [], debug = [];
   for (const c of state.cars) {
     try {
@@ -261,20 +269,20 @@ const layer = (m, k) => Object.assign(m, { polygonOffset: true, polygonOffsetFac
 function build() {
   v3.built = true;
   renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: "high-performance" });
-  const pxCap = ULTRA ? 3 : (MEDLIGHT || FANCYLIGHT) ? 2 : MINLIGHT ? 1.5 : POTATO ? 0.75 : LOWFX ? 1 : MOBILE ? 1.25 : 2;
+  const pxCap = PHOTO ? 2 : ULTRA ? 3 : (MEDLIGHT || FANCYLIGHT) ? 2 : MINLIGHT ? 1.5 : POTATO ? 0.75 : LOWFX ? 1 : MOBILE ? 1.25 : 2;
   // an explicit ?px= is taken as-is (e.g. supersampling above the device's own pixel ratio for a
   // hero shot); a tier's cap is still clamped to the device's actual ratio, same as before.
   renderer.setPixelRatio(FX.px !== undefined ? FX.px : Math.min(pxCap, window.devicePixelRatio || 1));
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = ov("exposure", ULTRA ? 0.86 : FANCYLIGHT ? 0.82 : MEDLIGHT ? 0.78 : MINLIGHT ? 0.74 : POTATO ? 0.58 : 0.66);
+  renderer.toneMapping = PHOTO ? THREE.AgXToneMapping : THREE.ACESFilmicToneMapping;   // AgX keeps saturated highlights from clipping to cartoon colours
+  renderer.toneMappingExposure = ov("exposure", PHOTO ? 0.72 : ULTRA ? 0.86 : FANCYLIGHT ? 0.82 : MEDLIGHT ? 0.78 : MINLIGHT ? 0.74 : POTATO ? 0.58 : 0.66);
   scene = new THREE.Scene();
   camera = new THREE.PerspectiveCamera(60, 1, 0.1, 9000);
 
   // sky + sun (late afternoon), image-based lighting from the same sky
   sky = new Sky(); sky.scale.setScalar(8000);
-  const sun = new THREE.Vector3().setFromSphericalCoords(1, THREE.MathUtils.degToRad(73), THREE.MathUtils.degToRad(228));
+  const sun = new THREE.Vector3().setFromSphericalCoords(1, THREE.MathUtils.degToRad(PHOTO ? 62 : 73), THREE.MathUtils.degToRad(228));   // photo: a higher, less orange afternoon sun
   Object.assign(sky.material.uniforms, {});
   sky.material.uniforms.turbidity.value = 6.5; sky.material.uniforms.rayleigh.value = 2.4;
   sky.material.uniforms.mieCoefficient.value = 0.003; sky.material.uniforms.mieDirectionalG.value = 0.86;
@@ -309,13 +317,14 @@ function build() {
   const envScene = new THREE.Scene(); const sky2 = new Sky(); sky2.scale.setScalar(100); sky2.material.uniforms.sunPosition.value.copy(sun);
   for (const k of ["turbidity", "rayleigh", "mieCoefficient", "mieDirectionalG"]) sky2.material.uniforms[k].value = sky.material.uniforms[k].value;
   envScene.add(sky2);
+  if (PHOTO) envScene.add(PH.groundBounceMesh());   // sunlit grass bouncing light back up into every downward-facing surface
   scene.environment = pmrem.fromScene(envScene, 0, 0.1, 1000).texture;
-  const hemi = new THREE.HemisphereLight(0xa9c6ff, 0x3a4628, ov("hemi", ULTRA ? 0.85 : FANCYLIGHT ? 0.8 : MEDLIGHT ? 0.75 : MINLIGHT ? 0.7 : POTATO ? 0.5 : 0.6));
+  const hemi = new THREE.HemisphereLight(0xa9c6ff, 0x3a4628, ov("hemi", PHOTO ? 0.3 : ULTRA ? 0.85 : FANCYLIGHT ? 0.8 : MEDLIGHT ? 0.75 : MINLIGHT ? 0.7 : POTATO ? 0.5 : 0.6));
   scene.add(hemi);
-  WX.hemi = hemi;
-  sunLight = new THREE.DirectionalLight(0xffcf9a, ov("sun", ULTRA ? 11 : FANCYLIGHT ? 9.2 : 6.4));
-  sunLight.castShadow = true;
-  const shadowRes = ov("shadow", ULTRA ? 12288 : FANCYLIGHT ? 8192 : MEDLIGHT ? 4096 : MINLIGHT ? 2048 : LOWFX ? 1024 : POTATO ? 512 : MOBILE ? 1024 : 4096);   // community viewer: sharper shadows than the real site (unless streaming)
+  WX.hemi = hemi; hemi.userData.base = hemi.intensity;
+  sunLight = new THREE.DirectionalLight(PHOTO ? 0xffe2bc : 0xffcf9a, ov("sun", PHOTO ? 5.2 : ULTRA ? 11 : FANCYLIGHT ? 9.2 : 6.4));
+  sunLight.castShadow = true; sunLight.userData.base = sunLight.intensity;
+  const shadowRes = ov("shadow", PHOTO ? 8192 : ULTRA ? 12288 : FANCYLIGHT ? 8192 : MEDLIGHT ? 4096 : MINLIGHT ? 2048 : LOWFX ? 1024 : POTATO ? 512 : MOBILE ? 1024 : 4096);   // community viewer: sharper shadows than the real site (unless streaming)
   sunLight.shadow.mapSize.set(shadowRes, shadowRes);
   Object.assign(sunLight.shadow.camera, { left: -45, right: 45, top: 45, bottom: -45, near: 1, far: 900 });
   sunLight.shadow.bias = -0.0004; sunLight.shadow.normalBias = 0.03;
@@ -323,7 +332,7 @@ function build() {
   scene.add(sunLight, sunLight.target);
   // a cool rim light from the opposite side of the sun, for a hero-shot edge highlight - follows
   // the focused car same as sunLight (see place()). Only on past medlight, unless ?rim= asks for one.
-  const rimIntensity = ov("rim", ULTRA ? 4.2 : FANCYLIGHT ? 3.2 : MEDLIGHT ? 1.8 : 0);
+  const rimIntensity = ov("rim", PHOTO ? 0 : ULTRA ? 4.2 : FANCYLIGHT ? 3.2 : MEDLIGHT ? 1.8 : 0);
   if (rimIntensity > 0) {
     v3.rimLight = new THREE.DirectionalLight(0x8fb8ff, rimIntensity);
     scene.add(v3.rimLight, v3.rimLight.target);
@@ -349,7 +358,7 @@ function build() {
   };
 
   // ground: one huge grass plane; the shader breaks up tiling (macro colour, dry patches, mowing stripes up close)
-  const grassTex = canvasTex(512, 512, (x, w, h) => {
+  const grassTex = PHOTO ? null : canvasTex(512, 512, (x, w, h) => {
     x.fillStyle = "#56813a"; x.fillRect(0, 0, w, h);
     for (let i = 0; i < 60000; i++) {
       const g = 60 + Math.random() * 90;
@@ -357,7 +366,7 @@ function build() {
       x.fillRect(Math.random() * w, Math.random() * h, 1, 1 + Math.random() * 3);
     }
   });
-  const grassMat = worldShader(std({ map: grassTex, roughness: 0.97 }), `
+  const grassMat = PHOTO ? PH.grassMaterial() : worldShader(std({ map: grassTex, roughness: 0.97 }), `
     vec2 wp = vWP.xz;
     vec3 g = mix(texture2D(map, wp * 0.11).rgb, texture2D(map, wp * 0.017).rgb, 0.45) / max(sampledDiffuseColor.rgb, vec3(0.001));
     float dcam = length(vWP - cameraPosition);
@@ -373,7 +382,7 @@ function build() {
   // asphalt with the telemetry-baked rubber line and brake marks
   // asphalt: soft mottling + fine, low-contrast aggregate (high contrast reads as grain/shimmer at speed)
   const AS = 1024;
-  const aspTex = canvasTex(AS, AS, (x, w, h) => {
+  const aspTex = PHOTO ? null : canvasTex(AS, AS, (x, w, h) => {
     x.fillStyle = "#3e4044"; x.fillRect(0, 0, w, h);
     for (let i = 0; i < 1400; i++) {   // large soft patches
       const px = Math.random() * w, py = Math.random() * h, r = 20 + Math.random() * 70, lt = Math.random() < 0.5;
@@ -386,7 +395,7 @@ function build() {
       x.fillStyle = `rgba(${v},${v},${v + 2},0.45)`; x.fillRect(Math.random() * w | 0, Math.random() * h | 0, 1 + (Math.random() < 0.15), 1 + (Math.random() < 0.15));
     }
   });
-  const aspNrm = (() => {   // gentle bump from blurred noise (no per-texel sparkle)
+  const aspNrm = PHOTO ? null : (() => {   // gentle bump from blurred noise (no per-texel sparkle)
     const N = 256, hgt = new Float32Array(N * N);
     for (let i = 0; i < N * N; i++) hgt[i] = Math.random();
     for (let pass = 0; pass < 2; pass++) {
@@ -408,8 +417,8 @@ function build() {
   })();
   const rubTex = new THREE.TextureLoader().load("/assets/rubber.png");
   rubTex.colorSpace = THREE.NoColorSpace; rubTex.anisotropy = 8; rubTex.wrapS = THREE.RepeatWrapping;
-  const aspMat = layer(std({ map: aspTex, normalMap: aspNrm, normalScale: new THREE.Vector2(0.12, 0.12), roughness: 0.9, metalness: 0 }), 2);
-  aspMat.onBeforeCompile = (sh) => {
+  const aspMat = layer(PHOTO ? PH.asphaltMaterial(rubTex) : std({ map: aspTex, normalMap: aspNrm, normalScale: new THREE.Vector2(0.12, 0.12), roughness: 0.9, metalness: 0 }), 2);
+  if (!PHOTO) aspMat.onBeforeCompile = (sh) => {
     sh.uniforms.rubber = { value: rubTex };
     sh.vertexShader = sh.vertexShader.replace("#include <common>", "#include <common>\nattribute vec2 uvR; varying vec2 vUvR;")
       .replace("#include <uv_vertex>", "#include <uv_vertex>\nvUvR = uvR;");
@@ -423,7 +432,7 @@ function build() {
   const asphalt = new THREE.Mesh(strip(cl, T.s, L, hw, -hw, 0.02, 0.02, { su: 1 / 9, sv: 1 / 9, rub: true }), aspMat);
   WX.mats = [[aspMat, 0.9, 0.5, 0.55, 0.45], [grassMat, 0.97, 0.88, 0.25, 0.0]];   // [material, dry rough, wet rough, darken, extra env]
   asphalt.receiveShadow = true; scene.add(asphalt);
-  const white = layer(std({ color: 0xeeeeee, roughness: 0.6 }), 4);
+  const white = layer(PHOTO ? worldShader(std({ color: 0xdcdcd6, roughness: 0.74 }), "diffuseColor.rgb *= mix(0.74, 1.04, fbm(vWP.xz * 1.3)) * mix(0.88, 1.0, fbm(vWP.xz * 11.0));") : std({ color: 0xeeeeee, roughness: 0.6 }), 4);
   for (const sd of [1, -1]) scene.add(new THREE.Mesh(strip(cl, T.s, L, sd * (hw - 0.35), sd * (hw - 0.1), 0.026, 0.026), white));
   // start/finish + grid boxes
   {
@@ -435,7 +444,7 @@ function build() {
 
   // kerbs: red/white blocks on corners, slightly raised on the outside edge
   {
-    const pos = [], col = [], red = new THREE.Color(0xd1202b), wht = new THREE.Color(0xf3f3f3);
+    const pos = [], col = [], red = new THREE.Color(PHOTO ? 0xa92a2e : 0xd1202b), wht = new THREE.Color(PHOTO ? 0xe4e2dc : 0xf3f3f3);
     const on = new Uint8Array(n);
     for (let i = 0; i < n; i++) if (Math.abs(T.curvature[i]) > 0.0055) for (let k = -6; k <= 6; k++) on[(i + k + n) % n] = 1;
     for (const sd of [1, -1]) for (let i = 0; i < n; i++) {
@@ -450,12 +459,12 @@ function build() {
     g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
     g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
     g.computeVertexNormals();
-    const m = new THREE.Mesh(g, layer(std({ vertexColors: true, roughness: 0.55 }), 3)); m.receiveShadow = true; scene.add(m);
+    const m = new THREE.Mesh(g, layer(PHOTO ? worldShader(std({ vertexColors: true, roughness: 0.5 }), "diffuseColor.rgb *= mix(0.74, 1.06, fbm(vWP.xz * 2.5)) * mix(0.9, 1.04, fbm(vWP.xz * 26.0));") : std({ vertexColors: true, roughness: 0.55 }), 3)); m.receiveShadow = true; scene.add(m);
   }
   // run-off: gravel on the outside of corners, a strip of tarmac everywhere so the track reads cleanly
   {
-    const tarm = layer(std({ map: aspTex, color: 0xc8c8c8, roughness: 0.95 }), 1);
-    const grav = layer(worldShader(std({ map: canvasTex(256, 256, (x, w, h) => noise(x, w, h, "#9c8c70", 1, 40000, 0.45, 2)), roughness: 1 }),
+    const tarm = layer(PHOTO ? PH.asphaltMaterial(null, { tint: 0.82 }) : std({ map: aspTex, color: 0xc8c8c8, roughness: 0.95 }), 1);
+    const grav = layer(PHOTO ? PH.gravelMaterial() : worldShader(std({ map: canvasTex(256, 256, (x, w, h) => noise(x, w, h, "#9c8c70", 1, 40000, 0.45, 2)), roughness: 1 }),
       "diffuseColor.rgb *= mix(0.8, 1.08, fbm(vWP.xz * 0.15));"), 1);
     grav.map.repeat.set(1, 1);
     for (const sd of [1, -1]) {
@@ -471,6 +480,9 @@ function build() {
     const banner = new THREE.TextureLoader().load("/assets/banner.png");
     banner.colorSpace = THREE.SRGBColorSpace; banner.wrapS = THREE.RepeatWrapping; banner.anisotropy = 8;
     const board = std({ map: banner, roughness: 0.6, side: THREE.DoubleSide });
+    if (PHOTO) board.onBeforeCompile = (sh) => {   // seen from behind the wall the sponsor text would read mirrored
+      sh.fragmentShader = sh.fragmentShader.replace("#include <map_fragment>", "vec4 sampledDiffuseColor = texture2D(map, gl_FrontFacing ? vMapUv : vec2(-vMapUv.x, vMapUv.y)); diffuseColor *= sampledDiffuseColor;");
+    };
     const cap = std({ color: 0xc9ccd2, roughness: 0.5, metalness: 0.4 });
     const fence = std({
       map: canvasTex(64, 64, (x, w, h) => {   // fine chain-link diamonds
@@ -519,6 +531,7 @@ function build() {
       for (const [k, [g, mat]] of Object.entries(parts)) {
         im[k] = new THREE.InstancedMesh(g, mat, bx.length);
         im[k].castShadow = k === "shell" || k === "roof"; im[k].receiveShadow = true;
+        if (PHOTO && (k === "shell" || k === "floor")) im[k].userData.cover = true;   // blade grass stays out of the garages
       }
       const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), one = new THREE.Vector3(1, 1, 1), up = new THREE.Vector3(0, 1, 0), ps = new THREE.Vector3(), col = new THREE.Color();
       const teamCols = ["#ff2d3f", "#00c2ff", "#ffd60a", "#2bd96b", "#a259ff", "#ff8a3d", "#f2f2f2"];
@@ -557,7 +570,12 @@ function build() {
   const flagSpots = [];
   {
     const seat = std({ color: 0x3b4352, roughness: 0.8 });
-    const crowdTex = canvasTex(512, 64, (x, w, h) => {
+    const photoCrowd = (x, w, h) => {   // photo tier: muted clothing and small heads instead of saturated confetti
+      x.fillStyle = "#383b42"; x.fillRect(0, 0, w, h);
+      const cols = ["#8a8d93", "#5d6678", "#7c4a44", "#b3a58a", "#2e3138", "#6f5b4c", "#4c6a55", "#a0654a", "#c9c6bd", "#3f4a63"];
+      for (let i = 0; i < 5200; i++) { const px = Math.random() * w, py = Math.random() * (h - 6); x.fillStyle = cols[(Math.random() * cols.length) | 0]; x.fillRect(px, py + 2, 3, 4); x.fillStyle = "#b98f74"; x.fillRect(px + 0.5, py, 2, 2); }
+    };
+    const crowdTex = canvasTex(512, 64, PHOTO ? photoCrowd : (x, w, h) => {
       x.fillStyle = "#2a2f39"; x.fillRect(0, 0, w, h);
       const cols = ["#e8e8e8", "#d23c3c", "#3c7bd2", "#f2c14e", "#2b2b2b", "#9a6b4f", "#5cc06d", "#ff8a3d"];
       for (let i = 0; i < 2600; i++) { x.fillStyle = cols[Math.floor(Math.random() * cols.length)]; x.fillRect(Math.random() * w, Math.random() * h, 2, 3); }
@@ -592,9 +610,19 @@ function build() {
       }
     }
   }
+  // photo tier: blade grass around the camera. Everything laid on top of the ground plane (asphalt, kerbs, runoff, gravel,
+  // pit lane, garages) is what keeps it off the road, so those meshes are handed over as the cover mask.
+  if (PHOTO && !MOBILE && ov("grass", true)) {
+    const cover = [];
+    scene.updateMatrixWorld(true);
+    scene.traverse((o) => { if (o.isMesh && o !== ground && !o.userData.noAO && ([].concat(o.material).some((m) => m.polygonOffset) || o.userData.cover)) cover.push(o); });
+    v3.grass = PH.buildGrass({ scene, renderer, cover, time: TIME, density: ov("grassd", 1), ground: grassMat });
+  }
   // trees: lumpy instanced canopies (broadleaf + conifer), split into spatial chunks so the camera AND the
   // shadow map only draw the chunks they can see
-  {
+  if (PHOTO) {
+    v3.trees = PH.buildTrees({ scene, span, cx, cy, W, clearOf, rnd, count: MOBILE ? 2500 : 8000, time: TIME, mobile: MOBILE, density: ov("trees", 1) });
+  } else {
     const lump = (r, ox, oy, oz) => {
       const g = new THREE.IcosahedronGeometry(r, 1), p = g.attributes.position;
       for (let i = 0; i < p.count; i++) {
@@ -778,12 +806,13 @@ function build() {
     ao.overrideVisibility = () => { ov(); scene.traverse((o) => { if (o.isSprite || o.isPoints || o.userData.noAO) o.visible = false; }); };
     composer.addPass(ao); v3.ao = ao;
   }
-  v3.bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), ov("bloom", ULTRA ? 0.65 : FANCYLIGHT ? 0.55 : 0.35), 0.4, FANCYLIGHT || ULTRA ? 2.2 : 2.6); composer.addPass(v3.bloom);
+  v3.bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), ov("bloom", PHOTO ? 0.12 : ULTRA ? 0.65 : FANCYLIGHT ? 0.55 : 0.35), PHOTO ? 0.35 : 0.4, PHOTO ? 1.7 : FANCYLIGHT || ULTRA ? 2.2 : 2.6); composer.addPass(v3.bloom);
   composer.addPass(new OutputPass());
   composer.addPass(v3.grade = new ShaderPass({   // speed blur + sun glare + grade + vignette, broadcast look
-    uniforms: { tDiffuse: { value: null }, blur: { value: 0 }, sunUv: { value: new THREE.Vector2(-9, -9) }, sunVis: { value: 0 }, aspect: { value: 1.6 } },
+    uniforms: { tDiffuse: { value: null }, blur: { value: 0 }, sunUv: { value: new THREE.Vector2(-9, -9) }, sunVis: { value: 0 }, aspect: { value: 1.6 },
+      sat: { value: ov("sat", PHOTO ? 0.97 : 1.12) }, curve: { value: PHOTO ? 0.2 : 0.35 }, vig: { value: PHOTO ? 0.14 : 0.2 }, split: { value: PHOTO ? 0.7 : 1 }, glare: { value: PHOTO ? 0.55 : 1 } },
     vertexShader: "varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }",
-    fragmentShader: `uniform sampler2D tDiffuse; uniform float blur, sunVis, aspect; uniform vec2 sunUv; varying vec2 vUv;
+    fragmentShader: `uniform sampler2D tDiffuse; uniform float blur, sunVis, aspect, sat, curve, vig, split, glare; uniform vec2 sunUv; varying vec2 vUv;
       void main(){
         vec4 c = texture2D(tDiffuse, vUv);
         if (blur > 0.0) {   // radial motion blur toward the edges at speed (onboard/chase)
@@ -793,15 +822,20 @@ function build() {
         }
         if (sunVis > 0.0) {   // low sun: soft glare + a faint horizontal streak
           vec2 q = (vUv - sunUv) * vec2(aspect, 1.0); float r = length(q);
-          c.rgb += vec3(1.0, 0.78, 0.5) * sunVis * (0.12 * exp(-r * 10.0) + 0.025 * exp(-r * 2.5) + 0.03 * exp(-abs(q.y) * 110.0) * exp(-abs(q.x) * 3.0));
+          c.rgb += vec3(1.0, 0.78, 0.5) * sunVis * glare * (0.12 * exp(-r * 10.0) + 0.025 * exp(-r * 2.5) + 0.03 * exp(-abs(q.y) * 110.0) * exp(-abs(q.x) * 3.0));
         }
         float l = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
-        c.rgb = mix(vec3(l), c.rgb, 1.12);                                   // a touch more colour
-        c.rgb = mix(c.rgb * vec3(0.96, 1.0, 1.05), c.rgb * vec3(1.04, 1.0, 0.95), smoothstep(0.2, 0.8, l));   // cool shadows, warm highlights
-        c.rgb = c.rgb * c.rgb * (3.0 - 2.0 * c.rgb) * 0.35 + c.rgb * 0.65;   // gentle S-curve
-        vec2 d = vUv - 0.5; c.rgb *= mix(0.8, 1.0, smoothstep(0.85, 0.3, length(d * vec2(1.0, 0.8))));
+        c.rgb = mix(vec3(l), c.rgb, sat);                                    // a touch more colour (less, in the photoreal tier)
+        c.rgb = mix(c.rgb * mix(vec3(1.0), vec3(0.96, 1.0, 1.05), split), c.rgb * mix(vec3(1.0), vec3(1.04, 1.0, 0.95), split), smoothstep(0.2, 0.8, l));   // cool shadows, warm highlights
+        c.rgb = c.rgb * c.rgb * (3.0 - 2.0 * c.rgb) * curve + c.rgb * (1.0 - curve);   // gentle S-curve
+        vec2 d = vUv - 0.5; c.rgb *= mix(1.0 - vig, 1.0, smoothstep(0.85, 0.3, length(d * vec2(1.0, 0.8))));
         gl_FragColor = vec4(c.rgb, 1.0); }`,
   }));
+  if (PHOTO && ov("mb", true)) {   // camera motion blur (reads the depth pre-pass below), before DoF so the lens grain stays unblurred
+    ensureDepthRT();
+    v3.mb = PH.makeMotionBlur(); v3.mb.shutter = ov("mblur", 3) / 1000;   // ?mblur= is the shutter time in ms; fast-shutter sports TV is ~1/250 s
+    composer.addPass(v3.mb);
+  }
   if (ov("dof", !LOWFX && !POTATO)) buildDof();
   if (ov("smaa", !LOWFX && !POTATO)) composer.addPass(new SMAAPass(1, 1));   // antialiasing is wasted detail once this gets re-encoded to h264 anyway
   v3.gfx = { renderer, scene, camera, composer };   // for debugging from the console
@@ -815,14 +849,18 @@ function build() {
 // glare and radial speed-blur but no optical DoF, so this is the one thing this viewer adds on top.
 // A separate unlit depth render (MeshDepthMaterial into its own target) feeds a small bokeh blur,
 // refocused every frame on whichever car is selected.
-function buildDof() {
+function ensureDepthRT() {
+  if (dofRT) return;
   dofDepthMat = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
   dofRT = new THREE.WebGLRenderTarget(1, 1);
+}
+function buildDof() {
+  ensureDepthRT();
   v3.dof = new ShaderPass({
     uniforms: {
       tDiffuse: { value: null }, tDepth: { value: null }, texel: { value: new THREE.Vector2(1, 1) },
       cameraNear: { value: 0.1 }, cameraFar: { value: 9000 }, focusDist: { value: 40 }, aperture: { value: 0 },
-      time: { value: 0 }, grain: { value: 0.028 }, ca: { value: 0.0022 },
+      time: { value: 0 }, grain: { value: ov("grain", PHOTO ? 0.02 : 0.028) }, ca: { value: PHOTO ? 0.0016 : 0.0022 },
     },
     vertexShader: "varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }",
     fragmentShader: `
@@ -859,27 +897,55 @@ function buildDof() {
 }
 // unlit depth-only render of the scene into dofRT, read back by the shader above; cheap (one extra pass, no lighting)
 const FOCUS_TAU = 0.4;   // seconds: a real lens racks focus, it doesn't snap - matched to a deliberate, slightly lazy TV operator pull
+const _vp = new THREE.Matrix4(), _mbQ = new THREE.Quaternion(), _mbP = new THREE.Vector3();
 function renderDof(sel, dt) {
-  if (!v3.dof) return;
-  const u = v3.dof.uniforms;
-  u.time.value = TIME.value;
+  const mb = v3.mb;
+  if (!v3.dof && !mb) return;
   const focusMesh = sel && v3.cars.get(sel.id);
   const focusPos = focusMesh ? focusMesh.g.position : null;
-  const aperture = focusPos ? 3 : 0;   // no focus subject (e.g. orbit with nothing selected): DoF off
-  u.aperture.value = aperture;
-  if (!aperture) return;
-  const target = Math.max(4, camera.position.distanceTo(focusPos));
-  const k = 1 - Math.exp(-Math.max(0, dt || 0) / FOCUS_TAU);
-  u.focusDist.value = u._focus == null ? target : u.focusDist.value + (target - u.focusDist.value) * k;
-  u._focus = true;
-  u.cameraNear.value = camera.near; u.cameraFar.value = camera.far;
+  let aperture = 0;
+  if (v3.dof) {
+    const u = v3.dof.uniforms;
+    u.time.value = TIME.value;
+    aperture = focusPos ? 3 : 0;   // no focus subject (e.g. orbit with nothing selected): DoF off
+    u.aperture.value = aperture;
+    if (aperture) {
+      const target = Math.max(4, camera.position.distanceTo(focusPos));
+      const k = 1 - Math.exp(-Math.max(0, dt || 0) / FOCUS_TAU);
+      u.focusDist.value = u._focus == null ? target : u.focusDist.value + (target - u.focusDist.value) * k;
+      u._focus = true;
+      u.cameraNear.value = camera.near; u.cameraFar.value = camera.far;
+    }
+  }
+  if (!aperture && !mb) return;
   const prevOverride = scene.overrideMaterial, prevBg = scene.background, prevFog = scene.fog;
   scene.overrideMaterial = dofDepthMat; scene.background = null; scene.fog = null;
+  if (v3.grass) v3.grass.group.visible = false;
   renderer.setRenderTarget(dofRT);
   renderer.render(scene, camera);
   renderer.setRenderTarget(null);
+  if (v3.grass) v3.grass.group.visible = true;
   scene.overrideMaterial = prevOverride; scene.background = prevBg; scene.fog = prevFog;
-  u.tDepth.value = dofRT.texture;
+  if (v3.dof) v3.dof.uniforms.tDepth.value = dofRT.texture;
+  if (mb) {
+    const u = mb.uniforms;
+    camera.updateMatrixWorld();
+    _vp.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    const last = v3.mbLast, cut = !last || last.pos.distanceTo(camera.position) > 25 || last.quat.angleTo(camera.quaternion) > 0.4;   // a shot change is a cut, not motion
+    u.prevVP.value.copy(cut ? _vp : last.vp);
+    u.invVP.value.copy(_vp).invert();
+    if (!last) v3.mbLast = { pos: camera.position.clone(), quat: camera.quaternion.clone(), vp: _vp.clone() };
+    else { last.pos.copy(camera.position); last.quat.copy(camera.quaternion); last.vp.copy(_vp); }
+    u.strength.value = Math.min(1.5, mb.shutter / Math.max(0.004, dt || 0.0167));   // displacement is per frame; scale it to the shutter time
+    u.tDepth.value = dofRT.texture; u.cameraNear.value = camera.near; u.cameraFar.value = camera.far; u.jitter.value = TIME.value % 7;
+    u.hasCar.value = focusPos ? 1 : 0;
+    if (focusPos) {   // keep the followed car sharp: an ellipse around it, in the depth band it occupies
+      _mbP.copy(focusPos); _mbP.y += 0.6;
+      const view = _mbP.clone().applyMatrix4(camera.matrixWorldInverse), dist = Math.max(1, -view.z), ndc = _mbP.project(camera);
+      const r = 0.5 * 3.6 / (dist * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2));
+      u.carUv.value.set(ndc.x * 0.5 + 0.5, ndc.y * 0.5 + 0.5); u.carR.value.set(r / camera.aspect, r); u.carDepth.value = dist;
+    }
+  }
 }
 function nearestIdx(pts, x, y) { let b = 0, bd = 1e18; for (let i = 0; i < pts.length; i++) { const d = (pts[i][0] - x) ** 2 + (pts[i][1] - y) ** 2; if (d < bd) { bd = d; b = i; } } return b; }
 function mergeGeos(geos) {
@@ -967,8 +1033,11 @@ function updateWeather(dt) {
     WX.drops.material.uniforms.cam.value.copy(camera.position);
   }
   WX.cover.value = gloom;
-  if (sunLight) sunLight.intensity = 6.4 * (1 - 0.72 * gloom);
-  if (WX.hemi) { WX.hemi.intensity = 0.6 + 0.25 * gloom; WX.hemi.color.setRGB(0.66 + 0.1 * gloom, 0.78 - 0.04 * gloom, 1.0 - 0.18 * gloom); }
+  if (v3.grass) v3.grass.U.uWet.value = wt;
+  // The sun/hemi levels are the tier defaults or the ?sun= / ?hemi= dials (stored as userData.base when the lights are
+  // built). Weather scales those; it used to overwrite them with constants every frame, which silently killed the dials.
+  if (sunLight) sunLight.intensity = sunLight.userData.base * (1 - 0.72 * gloom);
+  if (WX.hemi) { WX.hemi.intensity = WX.hemi.userData.base + 0.25 * gloom; WX.hemi.color.setRGB(0.66 + 0.1 * gloom, 0.78 - 0.04 * gloom, 1.0 - 0.18 * gloom); }
   if (scene.fog && WX.fog0) { scene.fog.density = WX.fog0 * (1 + 3.5 * gloom); scene.fog.color.setRGB(0.765 - 0.24 * gloom, 0.824 - 0.25 * gloom, 0.878 - 0.24 * gloom); }
   for (const [m, dry, wetR, dark, env] of WX.mats) {   // wet track: darker with a soft sheen (not a mirror)
     m.roughness = dry + (wetR - dry) * wt;
@@ -1107,7 +1176,8 @@ const matCache = new Map();
 function partMat(mat, color, liv) {
   const name = (mat.name || "").toUpperCase();
   if (name.includes("CARROSSERIE")) {
-    const p = { color: new THREE.Color(color), metalness: 0.08, roughness: 0.42, clearcoat: 1, clearcoatRoughness: 0.06, envMapIntensity: ov("envmap", (ULTRA || FANCYLIGHT || MEDLIGHT || MINLIGHT) ? 1.3 : 0.8) };
+    const p = PHOTO ? { color: new THREE.Color(color), metalness: 0.5, roughness: 0.34, clearcoat: 1, clearcoatRoughness: 0.03, envMapIntensity: ov("envmap", 1.35) }   // metallic paint under a deep lacquer: colour comes from reflections, not a flat albedo
+      : { color: new THREE.Color(color), metalness: 0.08, roughness: 0.42, clearcoat: 1, clearcoatRoughness: 0.06, envMapIntensity: ov("envmap", (ULTRA || FANCYLIGHT || MEDLIGHT || MINLIGHT) ? 1.3 : 0.8) };
     return liv ? liveryMaterial(p, liv) : new THREE.MeshPhysicalMaterial(p);
   }
   if (!matCache.has(mat.uuid)) {
@@ -1821,7 +1891,7 @@ function onResize() {
   if (dofRT) {
     const pr = renderer.getPixelRatio();
     dofRT.setSize(Math.max(1, Math.round(r.width * pr)), Math.max(1, Math.round(r.height * pr)));
-    v3.dof.uniforms.texel.value.set(1 / dofRT.width, 1 / dofRT.height);
+    if (v3.dof) v3.dof.uniforms.texel.value.set(1 / dofRT.width, 1 / dofRT.height);
   }
 }
 window.addEventListener("resize", onResize);
@@ -1886,6 +1956,8 @@ function loop(now) {
   place(sel, dt);
   TIME.value = now / 1000;
   if (clouds) clouds.position.copy(camera.position);
+  if (v3.trees) v3.trees.update(camera.position);
+  if (v3.grass) v3.grass.update(camera);
   if (v3.grade) {
     const u = v3.grade.uniforms, shot = sel ? curShot() : "orbit";
     u.blur.value = ["chase", "cockpit", "tcam", "wheel"].includes(shot) && sel ? Math.max(0, Math.min(1, ((sel.v || 0) - 45) / 45)) * (shot === "chase" ? 0.006 : 0.01) : 0;
