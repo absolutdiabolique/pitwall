@@ -29,10 +29,11 @@ function boxBlurWrapped(h, N, r) {   // separable, wraps at the tile edge
     for (let y = 0; y < N; y++) { o[y * N + x] = a / w; a += t[((y + r + 1) % N) * N + x] - t[((y - r + N) % N) * N + x]; } }
   return o;
 }
-function normalFromCanvas(src, strength, highpass = 0) {
+function normalFromCanvas(src, strength, highpass = 0, blur = 0) {
   const N = src.width, sx = src.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, N, N).data;
   let h = new Float32Array(N * N);
   for (let i = 0; i < N * N; i++) h[i] = (sx[i * 4] * 0.3 + sx[i * 4 + 1] * 0.59 + sx[i * 4 + 2] * 0.11) / 255;
+  if (blur) h = boxBlurWrapped(h, N, blur);
   if (highpass) { const lo = boxBlurWrapped(h, N, highpass); for (let i = 0; i < N * N; i++) h[i] -= lo[i]; }
   const c = mk(N), x = c.getContext("2d", { willReadFrequently: true }), img = x.createImageData(N, N), d = img.data;
   for (let y = 0; y < N; y++) for (let i = 0; i < N; i++) {
@@ -96,33 +97,43 @@ export function grassTextures(N = 1024) {
   return { map, normal: normalFromCanvas(c, 2.6, 5), mean };
 }
 
-// Asphalt: charcoal binder, pale and warm aggregate stones, dark pits, soft wear patches, a few tar seams.
-export const ASPHALT_TILE = 3.0;
+// Asphalt: a dark bitumen binder packed with rounded stones of 5-20 mm in a spread of greys (a few warm granite, a few pale
+// quartz), each with a soft contact shadow and a lit upper edge. A matching height map (every stone a different height)
+// feeds the normal map, so the stones catch the sun at low angles. Big-scale variation (paving joints, patches, cracks,
+// the racing line) is not in this tile, which repeats every 2.4 m: it is laid over it in the shader, in world space.
+export const ASPHALT_TILE = 2.4;
 export function asphaltTextures(N = 1024) {
   const R = rng(21), c = mk(N), x = c.getContext("2d", { willReadFrequently: true });
-  x.fillStyle = "rgb(54,52,50)"; x.fillRect(0, 0, N, N);
-  for (let i = 0; i < 700; i++) {   // wear / oxidation mottling
-    const lt = R() < 0.55, a = 0.008 + R() * 0.014, col = lt ? `rgba(150,150,146,${a})` : `rgba(0,0,0,${a * 1.4})`;
+  const hc = mk(N), hx = hc.getContext("2d", { willReadFrequently: true });
+  x.fillStyle = "rgb(38,37,35)"; x.fillRect(0, 0, N, N);
+  hx.fillStyle = "rgb(34,34,34)"; hx.fillRect(0, 0, N, N);
+  const pal = [[74, 73, 71, 22], [92, 91, 88, 26], [110, 108, 104, 20], [128, 125, 120, 12], [102, 94, 84, 9], [88, 92, 96, 6], [150, 146, 138, 2]];   // r, g, b, weight
+  const wsum = pal.reduce((t, q) => t + q[3], 0);
+  const pick = () => { let k = R() * wsum; for (const q of pal) { k -= q[3]; if (k <= 0) return q; } return pal[0]; };
+  const layers = [[4200, 3.2, 4.7], [15000, 2.2, 3.3], [32000, 1.4, 2.3]];   // [count, min radius, max radius] in texels
+  for (const [count, r0, r1] of layers) for (let i = 0; i < count; i++) {
+    const r = r0 + R() * (r1 - r0), px = R() * N, py = R() * N, q = pick(), j = (R() - 0.5) * 16, sq = 0.72 + R() * 0.28, rot = R() * 3.14, hgt = 70 + R() * 150 | 0;
+    for (const dx of wrapOffsets(px - r, px + r, N)) for (const dy of wrapOffsets(py - r, py + r, N)) {
+      if (r > 2.0) { x.fillStyle = "rgba(20,19,18,0.5)"; x.beginPath(); x.ellipse(px + dx + 0.5, py + dy + 0.7, r * 1.08, r * sq * 1.08, rot, 0, 7); x.fill(); }   // contact shadow
+      x.fillStyle = `rgb(${q[0] + j | 0},${q[1] + j | 0},${q[2] + j | 0})`; x.beginPath(); x.ellipse(px + dx, py + dy, r, r * sq, rot, 0, 7); x.fill();
+      if (r > 2.6) { x.fillStyle = "rgba(255,250,240,0.16)"; x.beginPath(); x.ellipse(px + dx - r * 0.22, py + dy - r * 0.28, r * 0.55, r * sq * 0.5, rot, 0, 7); x.fill(); }   // lit upper edge
+      hx.fillStyle = `rgb(${hgt},${hgt},${hgt})`; hx.beginPath(); hx.ellipse(px + dx, py + dy, r, r * sq, rot, 0, 7); hx.fill();
+    }
+  }
+  for (let i = 0; i < 520; i++) {   // wear / oxidation mottling: broad, faint, lighter or darker
+    const lt = R() < 0.55, a = 0.008 + R() * 0.014, col = lt ? `rgba(160,158,152,${a})` : `rgba(0,0,0,${a * 1.4})`;
     blobWrapped(x, N, R() * N, R() * N, 40 + R() * 190, [[0, col], [1, col.replace(/[\d.]+\)$/, "0)")]]);
   }
-  x.lineCap = "round";
-  for (let k = 0; k < 1; k++) {   // one faint tar seam; more of them repeat as visible rows at distance
-    x.strokeStyle = `rgba(10,10,12,${0.1 + R() * 0.06})`; x.lineWidth = 1.5 + R() * 2;
-    const segs = []; let px = R() * N, py = 0;
-    for (let s = 0; s < 40; s++) { const nx = px + (R() - 0.5) * 30, ny = py + N / 40; segs.push([px, py, nx, ny]); px = nx; py = ny; }
-    strokeWrapped(x, N, segs);
-  }
-  const img = x.getImageData(0, 0, N, N), d = img.data;   // aggregate: per-texel grain with sparse light stones and dark pits
+  const img = x.getImageData(0, 0, N, N), d = img.data;   // a little per-texel grain inside every stone, a few dark pits and pale chips
   for (let i = 0; i < N * N; i++) {
-    const o = i * 4, g = (R() + R() + R() - 1.5) * 16, k = R();
+    const o = i * 4, g = (R() + R() + R() - 1.5) * 9, k = R();
     let v = g;
-    if (k > 0.972) v += 28 + R() * 38; else if (k < 0.018) v -= 16 + R() * 10;
-    const warm = R() < 0.3 ? 1.5 : 0;
-    d[o] = Math.max(0, Math.min(255, d[o] + v + warm)); d[o + 1] = Math.max(0, Math.min(255, d[o + 1] + v)); d[o + 2] = Math.max(0, Math.min(255, d[o + 2] + v - warm));
+    if (k > 0.985) v += 22 + R() * 30; else if (k < 0.012) v -= 14 + R() * 8;
+    d[o] = Math.max(0, Math.min(255, d[o] + v)); d[o + 1] = Math.max(0, Math.min(255, d[o + 1] + v)); d[o + 2] = Math.max(0, Math.min(255, d[o + 2] + v));
   }
   x.putImageData(img, 0, 0);
   const map = repeatTex(new THREE.CanvasTexture(c), true);
-  return { map, normal: normalFromCanvas(c, 2.2, 3) };
+  return { map, normal: normalFromCanvas(hc, 1.8, 0, 1) };
 }
 
 // Gravel trap: rounded stones in tan / grey / white / brown, each with a dark contact edge.
@@ -420,7 +431,13 @@ float vn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
   return mix(mix(h21(i), h21(i + vec2(1, 0)), f.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), f.x), f.y); }
 float fbm(vec2 p){ float a = 0.5, s = 0.0; for (int i = 0; i < 4; i++) { s += a * vn(p); p = p * 2.03 + 17.1; a *= 0.5; } return s; }`;
 const f1 = (v) => v.toFixed(3);
-function groundShader(mat, { tex, normal, tile, bumpNear, bumpFar, albedo, rubber = null, rough = "", uniforms = null, defs = "" }) {
+function hashStr(str) { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36); }
+function groundShader(mat, { tex, normal, tile, bumpNear, bumpFar, albedo, rubber = null, rough = "", uniforms = null, defs = "", bumpScale = "1.0", post = "", tile2 = 3.7 }) {
+  // three reuses one compiled program for every material whose onBeforeCompile *text* is the same, and the text of this
+  // arrow function never changes (only the values it interpolates do). Without a key of its own, grass, asphalt and gravel
+  // all ran whichever of them was compiled first. Materials with identical code still share, because the key is the code.
+  const key = "ground:" + hashStr([tile, tile2, bumpNear, bumpFar, bumpScale, !!rubber, albedo, rough, post, defs].join("\u0001"));
+  mat.customProgramCacheKey = () => key;
   mat.onBeforeCompile = (sh) => {
     sh.uniforms.nrmTex = { value: normal };
     if (uniforms) Object.assign(sh.uniforms, uniforms);
@@ -436,15 +453,16 @@ function groundShader(mat, { tex, normal, tile, bumpNear, bumpFar, albedo, rubbe
         // anti-tiling: warp the lookup, add a rotated coarser layer, and let noise (not a constant) decide the blend, so no lattice ever lines up
         vec2 warp = 0.18 * vec2(vn(wp * 0.37), vn(wp * 0.31 + 4.0)) - 0.09;
         vec2 q = mat2(0.80, -0.60, 0.60, 0.80) * wp;
-        vec3 ga = texture2D(map, p1 + warp).rgb, gb = texture2D(map, q / ${f1(tile * 3.7)} + vec2(0.37, 0.71)).rgb;
+        vec3 ga = texture2D(map, p1 + warp).rgb, gb = texture2D(map, q / ${f1(tile * tile2)} + vec2(0.37, 0.71)).rgb;
         vec3 g = mix(ga, gb, 0.3 + 0.4 * vn(wp * 0.06));
         vec3 rb = ${rubber ? "texture2D(rubber, vUvR).rgb" : "vec3(0.0)"};
         ${albedo}
         diffuseColor.rgb *= g;`)
       .replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\n" + rough)
+      .replace("#include <lights_fragment_end>", "#include <lights_fragment_end>\n" + post)
       .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>
         { vec3 nm = texture2D(nrmTex, p1).xyz * 2.0 - 1.0;
-          float kb = mix(${f1(bumpNear)}, ${f1(bumpFar)}, smoothstep(5.0, 40.0, dcam));
+          float kb = mix(${f1(bumpNear)}, ${f1(bumpFar)}, smoothstep(5.0, 40.0, dcam)) * ${bumpScale};
           vec3 nW = normalize(vec3(nm.x * kb, 1.0, nm.y * kb));
           normal = normalize((viewMatrix * vec4(nW, 0.0)).xyz); }`);
   };
@@ -495,15 +513,70 @@ export function grassMaterial() {
   m.userData.mean = mean; m.userData.bladeU = bladeU; m.userData.maskU = maskU; m.userData.maskCU = maskCU;
   return m;
 }
-export function asphaltMaterial(rubberTex, { tint = 1.0 } = {}) {
+// What a real circuit surface has that a tiling texture cannot: it was laid in passes (a joint between lanes, staggered
+// cold joints across them, a slightly different tone per pass), has been patched, cracks, collects dust at its edges and
+// rubber crumbs ("marbles") off the racing line, and holds water in its low spots. All of it is a function of world
+// position (or, on the track proper, of distance along it and across it), so nothing repeats.
+const ASPHALT_DEFS = `
+uniform float uWetA; uniform float uTrackLen;
+// sparse meandering cracks: each cs-metre cell may hold one; thin ones fade out instead of aliasing
+float crackAt(vec2 p, float cs, float freq) {
+  vec2 id = floor(p / cs), f = fract(p / cs) - 0.5;
+  float h = h21(id + 3.7), ang = h * 25.13;
+  vec2 n = vec2(cos(ang), sin(ang)), t = vec2(-n.y, n.x);
+  float along = dot(f, t) * cs, across = dot(f, n) * cs + (vn(p * 1.7 + h * 40.0) - 0.5) * 0.45 + (vn(p * 7.0) - 0.5) * 0.07;
+  float len = 0.5 * cs * mix(0.45, 0.92, fract(h * 7.31));
+  float env = 1.0 - smoothstep(len * 0.6, len, abs(along));
+  float w = max(0.006, fwidth(across) * 0.9);
+  return step(freq, h) * env * (1.0 - smoothstep(0.0, w, abs(across))) * (0.006 / w);
+}`;
+export function asphaltMaterial(rubberTex, { tint = 1.0, trackLen = 0 } = {}) {
   const { map, normal } = asphaltTextures();
-  return groundShader(new THREE.MeshStandardMaterial({ map, roughness: 0.86, metalness: 0, envMapIntensity: 1.0, color: new THREE.Color(tint, tint, tint) }), {
-    normal, tile: ASPHALT_TILE, bumpNear: 0.9, bumpFar: 0.0, rubber: rubberTex,
+  const wetU = { value: 0 }, lanes = !!rubberTex && trackLen > 0;   // the track proper knows where it is along and across itself; the runoff strips do not
+  const m = groundShader(new THREE.MeshStandardMaterial({ map, roughness: 0.9, metalness: 0, envMapIntensity: 0.75, color: new THREE.Color(tint, tint, tint) }), {
+    normal, tile: ASPHALT_TILE, bumpNear: 0.9, bumpFar: 0.0, rubber: rubberTex, bumpScale: "(1.0 - 0.7 * puddle)", tile2: 1.37,   // the second, rotated layer of the anti-tiling blend: nearly the same scale, so stones stay stones (grass can afford a coarse one)
+   
+    post: "reflectedLight.indirectSpecular *= mix(0.45, 1.0, puddle);   // micro-rough stone shadows itself, so it mirrors far less sky than a smooth surface would; standing water does mirror it",
+    uniforms: { uWetA: wetU, uTrackLen: { value: trackLen } }, defs: ASPHALT_DEFS,
     albedo: `
-      g *= 1.0 - 0.5 * rb.r - 0.4 * rb.g;
-      g *= mix(0.8, 1.14, fbm(wp * 0.02)) * mix(0.94, 1.05, fbm(wp * 0.3));`,
-    rough: "roughnessFactor *= (1.0 - 0.3 * rb.r) * mix(0.9, 1.08, fbm(wp * 0.6));",
+      g *= mix(0.84, 1.12, fbm(wp * 0.02)) * mix(0.95, 1.05, fbm(wp * 0.3));
+      float lat = 0.0, sTr = 0.0, rpatch = 0.0, seam = 0.0, edgeZ = 0.0;
+      ${lanes ? `
+      lat = vUvR.y * 20.0 - 10.0; sTr = vUvR.x * uTrackLen;
+      float lf = (lat + 7.5) / 3.75, ln = floor(lf), lh = h21(vec2(ln, 5.3));                    // four paving passes, each a touch different
+      g *= 1.0 + (lh - 0.5) * 0.07;
+      float jd = min(fract(lf), 1.0 - fract(lf)) * 3.75;                                          // metres to the nearest lengthways joint
+      seam = 1.0 - smoothstep(0.0, max(0.02, fwidth(lat) * 1.2), jd);
+      float sl = sTr / 43.0 + lh * 5.0, sn = floor(sl), sdj = min(fract(sl), 1.0 - fract(sl)) * 43.0;   // cross joints, staggered pass to pass
+      g *= 1.0 + (h21(vec2(sn, ln + 1.7)) - 0.5) * 0.08;
+      seam = max(seam, (1.0 - smoothstep(0.0, max(0.02, fwidth(sTr) * 1.2), sdj)) * 0.7);
+      float sec = floor(sTr / 70.0);                                                              // a repair patch in about one 70 m section in five
+      if (h21(vec2(sec, 9.1)) > 0.8) {
+        float pc = mix(-5.5, 5.5, h21(vec2(sec, 2.2))), pa = mix(0.7, 2.2, h21(vec2(sec, 4.4)));
+        float ps = (sec + mix(0.25, 0.75, h21(vec2(sec, 6.6)))) * 70.0, pb = mix(2.0, 8.0, h21(vec2(sec, 8.8)));
+        float pd = max(abs(lat - pc) - pa, abs(sTr - ps) - pb) + (vn(wp * 0.9) - 0.5) * 0.25;
+        rpatch = 1.0 - smoothstep(-0.05, 0.05, pd);
+        seam = max(seam, (1.0 - smoothstep(0.0, 0.07, abs(pd))) * 0.85);                           // sealed edge
+      }
+      g *= 1.0 - 0.17 * rpatch;
+      edgeZ = smoothstep(5.2, 7.2, abs(lat));                                                     // dust blown to the edges
+      ` : ""}
+      g *= 1.0 - 0.24 * seam * (1.0 - smoothstep(12.0, 40.0, dcam));
+      float rr = rb.r * mix(0.82, 1.12, vn(wp * 2.6));                                            // the telemetry racing line, never a clean stripe
+      g *= 1.0 - 0.5 * rr - 0.4 * rb.g;
+      float offLine = 1.0 - clamp(rb.r * 2.0 + rb.g, 0.0, 1.0);
+      g *= 1.0 + 0.07 * edgeZ * offLine;
+      float marb = smoothstep(0.80, 0.93, vn(wp * 38.0)) * smoothstep(0.4, 0.8, fbm(wp * 0.8)) * offLine * (0.25 + 0.75 * edgeZ);   // rubber crumbs
+      g *= 1.0 - 0.5 * marb * (1.0 - smoothstep(5.0, 16.0, dcam));
+      float ck = clamp(crackAt(wp, 7.0, 0.78) + 0.6 * crackAt(wp * 1.37 + 40.0, 3.1, 0.86), 0.0, 1.0) * (1.0 - smoothstep(10.0, 30.0, dcam));
+      g *= 1.0 - 0.6 * ck;
+      float puddle = uWetA * smoothstep(0.55, 0.69, fbm(wp * 0.33 + 11.0)) * (0.5 + 0.5 * offLine);   // standing water in the low spots
+      g *= 1.0 - 0.25 * puddle;`,
+    rough: `roughnessFactor *= (1.0 - 0.3 * rb.r) * mix(0.9, 1.08, fbm(wp * 0.6));
+      roughnessFactor *= (1.0 - 0.16 * rpatch + 0.1 * marb) * mix(1.0, 0.28, puddle);`,
   });
+  m.userData.tint = tint; m.userData.wetU = wetU; m.userData.envBase = 0.75;   // the weather code scales these each frame
+  return m;
 }
 export function gravelMaterial() {
   const { map, normal } = gravelTextures();

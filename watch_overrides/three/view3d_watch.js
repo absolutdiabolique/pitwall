@@ -417,7 +417,7 @@ function build() {
   })();
   const rubTex = new THREE.TextureLoader().load("/assets/rubber.png");
   rubTex.colorSpace = THREE.NoColorSpace; rubTex.anisotropy = 8; rubTex.wrapS = THREE.RepeatWrapping;
-  const aspMat = layer(PHOTO ? PH.asphaltMaterial(rubTex) : std({ map: aspTex, normalMap: aspNrm, normalScale: new THREE.Vector2(0.12, 0.12), roughness: 0.9, metalness: 0 }), 2);
+  const aspMat = layer(PHOTO ? PH.asphaltMaterial(rubTex, { trackLen: L }) : std({ map: aspTex, normalMap: aspNrm, normalScale: new THREE.Vector2(0.12, 0.12), roughness: 0.9, metalness: 0 }), 2);
   if (!PHOTO) aspMat.onBeforeCompile = (sh) => {
     sh.uniforms.rubber = { value: rubTex };
     sh.vertexShader = sh.vertexShader.replace("#include <common>", "#include <common>\nattribute vec2 uvR; varying vec2 vUvR;")
@@ -463,10 +463,11 @@ function build() {
   }
   // run-off: gravel on the outside of corners, a strip of tarmac everywhere so the track reads cleanly
   {
-    const tarm = layer(PHOTO ? PH.asphaltMaterial(null, { tint: 0.82 }) : std({ map: aspTex, color: 0xc8c8c8, roughness: 0.95 }), 1);
+    const tarm = layer(PHOTO ? PH.asphaltMaterial(null, { tint: 0.9 }) : std({ map: aspTex, color: 0xc8c8c8, roughness: 0.95 }), 1);
     const grav = layer(PHOTO ? PH.gravelMaterial() : worldShader(std({ map: canvasTex(256, 256, (x, w, h) => noise(x, w, h, "#9c8c70", 1, 40000, 0.45, 2)), roughness: 1 }),
       "diffuseColor.rgb *= mix(0.8, 1.08, fbm(vWP.xz * 0.15));"), 1);
     grav.map.repeat.set(1, 1);
+    if (PHOTO) WX.mats.push([tarm, 0.9, 0.5, 0.55, 0.45]);
     for (const sd of [1, -1]) {
       scene.add(Object.assign(new THREE.Mesh(strip(cl, T.s, L, sd * (hw + kerb), sd * (hw + kerb + 2.2), 0.012, 0.012, { su: 1 / 9, sv: 1 / 9 }), tarm), { receiveShadow: true }));
       const mask = new Uint8Array(n);
@@ -514,7 +515,9 @@ function build() {
     for (let i = 0; i < m; i++) pos.push(pl[i][0], 0.015, -pl[i][1], pr[i][0], 0.015, -pr[i][1]);
     for (let i = 0; i < m - 1; i++) { const a = 2 * i; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
     const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals();
-    scene.add(Object.assign(new THREE.Mesh(g, layer(std({ color: 0x55585e, roughness: 0.9 }), 1)), { receiveShadow: true }));
+    const pitMat = PHOTO ? PH.asphaltMaterial(null, { tint: 0.95 }) : std({ color: 0x55585e, roughness: 0.9 });
+    if (PHOTO) WX.mats.push([pitMat, 0.9, 0.5, 0.55, 0.45]);
+    scene.add(Object.assign(new THREE.Mesh(g, layer(pitMat, 1)), { receiveShadow: true }));
     const bx = T.pit.boxes;
     if (bx && bx.length) {
       // garages: one pit building, every part instanced (a handful of draw calls for all boxes)
@@ -1041,8 +1044,9 @@ function updateWeather(dt) {
   if (scene.fog && WX.fog0) { scene.fog.density = WX.fog0 * (1 + 3.5 * gloom); scene.fog.color.setRGB(0.765 - 0.24 * gloom, 0.824 - 0.25 * gloom, 0.878 - 0.24 * gloom); }
   for (const [m, dry, wetR, dark, env] of WX.mats) {   // wet track: darker with a soft sheen (not a mirror)
     m.roughness = dry + (wetR - dry) * wt;
-    m.color.setScalar(1 - dark * wt);
-    m.envMapIntensity = 1 + env * wt;
+    m.color.setScalar((m.userData.tint ?? 1) * (1 - dark * wt));
+    m.envMapIntensity = (m.userData.envBase ?? 1) + env * wt;
+    if (m.userData.wetU) m.userData.wetU.value = wt;
   }
   if (sky) sky.material.uniforms.turbidity.value = 6.5 + 10 * gloom;
 }
