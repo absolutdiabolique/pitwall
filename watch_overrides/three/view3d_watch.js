@@ -66,6 +66,12 @@ v3.injectState = (state) => {
   camera.position.set(state.cam.pos[0], state.cam.pos[1], state.cam.pos[2]);
   camera.quaternion.set(state.cam.quat[0], state.cam.quat[1], state.cam.quat[2], state.cam.quat[3]);
   camera.fov = state.cam.fov;
+  // near/far default to whatever the live director's loop() last left them at (tuned for that
+  // shot's distance) - fine for render_from_state.py, which replays a camera pose captured at a
+  // similar distance, but a close-up injectTestFrame() camera can be nearer than that near plane,
+  // clipping the very car it's there to show. Only touch them when the caller actually passes one.
+  if (state.cam.near !== undefined) camera.near = state.cam.near;
+  if (state.cam.far !== undefined) camera.far = state.cam.far;
   camera.updateProjectionMatrix();
   const errors = [], debug = [];
   for (const c of state.cars) {
@@ -93,8 +99,48 @@ v3.injectState = (state) => {
       errors.push({ id: c.id, message: String(e) });
     }
   }
+  // sun/shadow follow the camera's live target each frame in place() below, which injectState's
+  // pause skips - without this, the shadow box (and the sun itself) stay wherever they were left
+  // when the live loop froze, which may be nowhere near where this state's cars actually are.
+  if (state.cars.length) {
+    const avg = new THREE.Vector3();
+    for (const c of state.cars) avg.add(new THREE.Vector3(c.x, c.y, c.z));
+    avg.multiplyScalar(1 / state.cars.length);
+    const sd = sunLight.userData.dir, dist = camera.position.distanceTo(avg);
+    const ext = Math.min(160, Math.max(35, dist * 0.6));
+    const sc = sunLight.shadow.camera;
+    sc.left = -ext; sc.right = ext; sc.top = ext; sc.bottom = -ext; sc.updateProjectionMatrix();
+    sunLight.target.position.copy(avg); sunLight.position.copy(avg).addScaledVector(sd, 400);
+    if (v3.rimLight) { v3.rimLight.target.position.copy(avg); v3.rimLight.position.copy(avg).addScaledVector(sd, -300); }
+  }
   composer.render();
   return { liveIds: [...v3.cars.keys()], carProtoReady: !!carProto, errors, debug };
+};
+// community viewer: a repeatable reference frame - one placeholder car at a chosen spot, framed by
+// a simple orbit camera, with the HUD left on (unlike the hero-shot scripts, which pass
+// ?nooverlay=1). For checking overlay/lighting look without waiting for a real race moment.
+// id -1 never collides with a live car (ids are positive), so it never fights the real feed for it.
+v3.injectTestFrame = (opts = {}) => {
+  const car = Object.assign({ x: 0, y: 0, z: 0, rotY: 0, color: "#c9ced6" }, opts.car);
+  // cam.yaw is relative to the car's own heading (0 = dead behind, matching car.rotY's own
+  // rotation sense - see newCar()'s header: "Car model forward = +x") rather than a fixed compass
+  // bearing, so the default framing looks the same regardless of which way the car happens to be
+  // facing. The track itself is only ~15m wide (half_width in /api/track), so getting this wrong
+  // used to land the camera across the trackside fence, looking at empty run-off instead of the car.
+  const cam = Object.assign({ dist: 9, height: 2.4, yaw: 25, fov: 35 }, opts.cam);
+  const target = new THREE.Vector3(car.x, car.y + 0.55, car.z);
+  const total = THREE.MathUtils.degToRad(car.rotY) + THREE.MathUtils.degToRad(cam.yaw);
+  const eye = target.clone().add(new THREE.Vector3(-Math.cos(total), 0, Math.sin(total)).multiplyScalar(cam.dist));
+  eye.y = car.y + cam.height;
+  // a plain Object3D's lookAt() points its +Z at the target (front-facing-mesh convention), not
+  // -Z like a camera - using one here quietly built an orientation facing exactly away from the
+  // car. A throwaway PerspectiveCamera takes the camera branch of lookAt() instead.
+  const rig = new THREE.PerspectiveCamera(); rig.position.copy(eye); rig.lookAt(target); rig.updateMatrixWorld();
+  return v3.injectState({
+    cam: { pos: [eye.x, eye.y, eye.z], quat: [rig.quaternion.x, rig.quaternion.y, rig.quaternion.z, rig.quaternion.w], fov: cam.fov,
+      near: Math.min(25, Math.max(0.1, cam.dist * 0.03)), far: 9000 },
+    cars: [{ id: -1, x: car.x, y: car.y, z: car.z, rotY: THREE.MathUtils.degToRad(car.rotY), color: car.color }],
+  });
 };
 v3.getTrack = () => T;
 // community viewer: force a specific track's geometry (captured alongside car state) instead of

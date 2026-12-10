@@ -12,6 +12,9 @@ import { openScript, openLogin, openPractice } from "./account.js";
 const MOBILE = matchMedia("(max-width: 760px)");
 const CAMS = [["auto", "Director"], ["chase", "Chase"], ["tv", "TV"], ["cockpit", "Onboard"], ["heli", "Heli"], ["map", "Map"]];
 const ROW_H = 24;
+// ?hud=1.4 etc. (see watch_server.py's fx dial parsing) - scales the broadcast overlay panels in
+// place, each around the corner/edge it's anchored to, so testing a size doesn't also move them.
+const HUD_SCALE = (window.PITWALL_FX && window.PITWALL_FX.hud) || 1;
 
 export async function mount(el) {
   const PR = S.feed === "/practice";   // the practice track: lap times, no race
@@ -58,7 +61,11 @@ export async function mount(el) {
   if (!document.getElementById("pw-watch-style")) {
     const st = document.createElement("style"); st.id = "pw-watch-style";
     st.textContent = `.trow--live{position:relative}.trow--live::after{content:"";position:absolute;right:8px;top:50%;width:6px;height:6px;margin-top:-3px;border-radius:50%;background:var(--alert,#ff4d4f);animation:pw-live-pulse 1.6s infinite}
-      @keyframes pw-live-pulse{0%{box-shadow:0 0 0 0 rgba(255,45,85,.55)}70%{box-shadow:0 0 0 7px rgba(255,45,85,0)}100%{box-shadow:0 0 0 0 rgba(255,45,85,0)}}`;
+      @keyframes pw-live-pulse{0%{box-shadow:0 0 0 0 rgba(255,45,85,.55)}70%{box-shadow:0 0 0 7px rgba(255,45,85,0)}100%{box-shadow:0 0 0 0 rgba(255,45,85,0)}}`
+      + (HUD_SCALE !== 1 ? `.bc__tower,.bc__cam,.bc__card{transform:scale(${HUD_SCALE})}
+      .bc__tower{transform-origin:top left}.bc__cam{transform-origin:bottom left}.bc__card{transform-origin:bottom right}
+      .bc__top{transform:translateX(-50%) scale(${HUD_SCALE});transform-origin:top center}
+      .bc__battle{transform:translateX(-50%) scale(${HUD_SCALE});transform-origin:bottom center}` : "");
     document.head.appendChild(st);
   }
 
