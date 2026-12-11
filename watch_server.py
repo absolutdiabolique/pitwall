@@ -226,9 +226,11 @@ class Handler(BaseHTTPRequestHandler):
             photo = q.get("photo", [""])[0] == "1"
             # custom rendering amounts: fine-tune (or override entirely, with no tier at all) any
             # single dial a tier would otherwise set - ?px=1.75&shadow=6144&ao=0, etc. Anything not
-            # given here falls back to whichever named tier (if any) is active.
+            # given here falls back to whichever named tier (if any) is active. "hud" is the odd one
+            # out: it scales the broadcast HUD overlay (tower/battle/card/cam/banner), not the 3D
+            # render, read by watch_overrides/ui/broadcast_watch.js rather than view3d_watch.js.
             fx = {}
-            for key in ("px", "shadow", "exposure", "sun", "hemi", "rim", "bloom", "envmap", "mblur", "grain", "sat", "trees", "grassd"):
+            for key in ("px", "shadow", "exposure", "sun", "hemi", "rim", "bloom", "envmap", "hud", "mblur", "grain", "sat", "trees", "grassd"):
                 raw = q.get(key, [""])[0]
                 if raw != "":
                     try:
